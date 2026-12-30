@@ -71,7 +71,7 @@ OBS 33 changed where third-party plugins live. **Use the new layout** if you can
 
 ### Recommended: new layout (OBS 33 and newer)
 
-Extract `obs-mouse-highlight-<version>-obs33-plugin-folder-layout.zip` into `C:\ProgramData\obs-studio\plugins\` (a hidden folder; create `plugins` if it doesn't exist). You should end up with:
+Extract `obs-mouse-highlight-1.0.0.zip` into `C:\ProgramData\obs-studio\plugins\` (a hidden folder; create `plugins` if it doesn't exist). You should end up with:
 
 ```
 C:\ProgramData\obs-studio\plugins\obs-mouse-highlight\obs-mouse-highlight.dll
@@ -86,7 +86,7 @@ If you see a doubled `obs-mouse-highlight\obs-mouse-highlight\` folder, move the
 
 ### Legacy layout (OBS 32.x, and OBS 33 until 34)
 
-Extract `obs-mouse-highlight-<version>-install-obs32-C-Program-Files.zip` into `C:\Program Files\obs-studio\`:
+Use the same `obs-mouse-highlight-1.0.0.zip`. Extract it to a temporary folder, then copy the DLL into `obs-plugins\64bit\` and the contents of its `data` folder into `data\obs-plugins\obs-mouse-highlight\`, so that you end up with:
 
 ```
 C:\Program Files\obs-studio\obs-plugins\64bit\obs-mouse-highlight.dll
