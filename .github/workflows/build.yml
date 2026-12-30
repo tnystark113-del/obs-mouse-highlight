@@ -1,0 +1,78 @@
+name: Build OBS Mouse Highlight (Windows x64)
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # OBS version whose headers/exports we build against (plugin also runs on 33.x).
+  OBS_VERSION: "32.2.2"
+  # Build the dock with an OLDER Qt 6 minor than OBS ships: a plugin built with
+  # Qt 6.8 runs on OBS 32 (Qt 6.11) and OBS 33 (Qt 6.10+). The reverse is not true.
+  QT_VERSION: "6.8.3"
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locale files match the code
+        shell: pwsh
+        run: python scripts/check_locale.py
+
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Build the OBS SDK (headers + import libraries)
+        shell: pwsh
+        run: ./scripts/make-sdk.ps1 -ObsVersion $env:OBS_VERSION -OutDir "$env:GITHUB_WORKSPACE\obs-sdk"
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DOBS_SDK_DIR="$env:GITHUB_WORKSPACE\obs-sdk"
+          -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+          -DENABLE_QT=ON
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Stage both plugin layouts
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --component obs33  --prefix dist
+          cmake --install build --config Release --component legacy --prefix dist
+          $v = "${{ github.ref_name }}"
+          if (-not $v.StartsWith("v")) { $v = "dev-${{ github.sha }}".Substring(0, 12) }
+          Compress-Archive -Path "dist\obs-33\*"   -DestinationPath "obs-mouse-highlight-$v-obs33-windows-x64.zip"
+          Compress-Archive -Path "dist\legacy\*"   -DestinationPath "obs-mouse-highlight-$v-obs32-legacy-windows-x64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-mouse-highlight-windows-x64
+          path: |
+            obs-mouse-highlight-*.zip
+            dist/**
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: obs-mouse-highlight-*.zip

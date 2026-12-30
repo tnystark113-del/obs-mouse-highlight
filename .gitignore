@@ -1,0 +1,6 @@
+build/
+build-*/
+obs-sdk/
+dist/
+*.zip
+logs/

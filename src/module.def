@@ -1,0 +1,16 @@
+; Exactly what OBS needs from a plugin module (+ the settings-window entry point).
+; Without this list GNU ld would auto-export every symbol (thousands) from a MinGW build.
+EXPORTS
+    obs_current_module
+    obs_module_description
+    obs_module_free_locale
+    obs_module_get_string
+    obs_module_load
+    obs_module_lookup
+    obs_module_name
+    obs_module_set_locale
+    obs_module_set_pointer
+    obs_module_text
+    obs_module_unload
+    obs_module_ver
+    mh_open_settings

@@ -1,0 +1,212 @@
+// data/effects/mouse_highlight.effect
+// OBS effect for the Mouse Highlight plugin.
+//
+// Draws on top of "image" (the captured frame for the filter, or a transparent
+// texture for the overlay source):
+//   1. Spotlight  (Ring / Filled / Crosshair / Dim-with-hole)
+//   2. Up to 8 concurrent click ripples
+//   3. Keystroke OSD texture
+//
+// All coordinates are source-local PIXELS.
+//
+// LAYOUT RULE: uniform arrays use float4 elements ONLY.  OBS packs array
+// elements tightly while HLSL constant buffers pad scalar/float2 array
+// elements to 16 bytes, so only float4 arrays are laid out identically on the
+// CPU and GPU side.
+//
+// Every non-texture uniform below MUST be set every frame (OBS drops the draw
+// otherwise).
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d OsdTex;
+
+uniform float2 SourceSize;
+
+// Spotlight
+uniform float2 SpotCursor;
+uniform int    SpotMode;       // 0 Ring, 1 Filled, 2 Crosshair, 3 Dim
+uniform float4 SpotColor;      // rgb straight colour, a = opacity
+uniform float  SpotDiameter;
+uniform float  SpotRingWidth;
+uniform float  SpotFeather;
+uniform float  SpotEnabled;
+uniform float  DimOpacity;
+uniform float4 GlowColor;      // rgb, a = strength
+uniform float  GlowWidth;
+uniform float  GlowEnabled;
+
+// Ripples (float4 arrays, 8 elements)
+uniform float4 RippleA[8];     // cx, cy, age, duration
+uniform float4 RippleB[8];     // diamStart, diamEnd, lineWidth, easing(0 linear / 1 ease-out)
+uniform float4 RippleC[8];     // alphaStart, alphaEnd, filled, doubleRing
+uniform float4 RippleColor[8]; // r, g, b, a
+uniform int    RippleCount;
+
+// OSD
+uniform float4 OsdRect;        // x, y, w, h in source pixels
+uniform float  OsdEnabled;
+uniform float  OsdAlpha;       // 0..1 fade
+
+sampler_state LinearSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertexIn {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+struct VertexOut {
+    float4 pos   : POSITION;
+    float2 uv    : TEXCOORD0;
+    float2 pixel : TEXCOORD1;
+};
+
+VertexOut VS_Main(VertexIn v)
+{
+    VertexOut o;
+    o.pos   = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    o.uv    = v.uv;
+    o.pixel = v.uv * SourceSize;
+    return o;
+}
+
+// "source over destination" for straight (non-premultiplied) alpha.
+float4 blendOver(float4 dst, float3 srcRgb, float srcA)
+{
+    float  outA   = srcA + dst.a * (1.0 - srcA);
+    float3 outRgb = (srcRgb * srcA + dst.rgb * dst.a * (1.0 - srcA)) / max(outA, 0.00001);
+    return float4(outRgb, outA);
+}
+
+// 0 inside the shape, 1 outside, smooth over the feather width.
+float aaEdge(float sdf, float featherPx)
+{
+    float fw = max(featherPx, 0.75);
+    return saturate(sdf / fw + 0.5);
+}
+
+float sdfCircle(float2 p, float2 c, float r)
+{
+    return length(p - c) - r;
+}
+
+float sdfRing(float2 p, float2 c, float r, float halfW)
+{
+    return abs(length(p - c) - r) - halfW;
+}
+
+float easeOutCubic(float t)
+{
+    float f = 1.0 - t;
+    return 1.0 - f * f * f;
+}
+
+float4 PS_Main(VertexOut v) : TARGET
+{
+    float2 px  = v.pixel;
+    float4 col = image.Sample(LinearSampler, v.uv);
+
+    // 1. Spotlight -----------------------------------------------------------
+    if (SpotEnabled > 0.5) {
+        float2 center = SpotCursor;
+        float  r      = SpotDiameter * 0.5;
+
+        if (SpotMode == 3) {
+            // Dim everything except a soft-edged hole around the cursor.
+            float sdf  = sdfCircle(px, center, r);
+            float mask = aaEdge(sdf, max(SpotFeather, 6.0));
+            col = blendOver(col, float3(0.0, 0.0, 0.0), DimOpacity * mask);
+        }
+        else if (SpotMode == 0) {
+            float sdf   = sdfRing(px, center, r - SpotRingWidth * 0.5, SpotRingWidth * 0.5);
+            float alpha = (1.0 - aaEdge(sdf, max(SpotFeather, 1.0))) * SpotColor.a;
+
+            if (GlowEnabled > 0.5) {
+                for (int g = 1; g <= 5; g++) {
+                    float gr   = r + float(g) * (GlowWidth / 5.0);
+                    float gsdf = sdfRing(px, center, gr, 0.5 + GlowWidth / 10.0);
+                    float ga   = (1.0 - aaEdge(gsdf, 1.5)) * GlowColor.a * (1.0 - float(g) / 6.0);
+                    col = blendOver(col, GlowColor.rgb, ga);
+                }
+            }
+            col = blendOver(col, SpotColor.rgb, alpha);
+        }
+        else if (SpotMode == 1) {
+            float sdf   = sdfCircle(px, center, r);
+            float alpha = (1.0 - aaEdge(sdf, max(SpotFeather, 1.5))) * SpotColor.a;
+            col = blendOver(col, SpotColor.rgb, alpha);
+        }
+        else {
+            // Crosshair: two lines + circle outline
+            float halfLen = r;
+            float dH  = abs(px.y - center.y);
+            float inH = (abs(px.x - center.x) < halfLen) ? 1.0 : 0.0;
+            float dV  = abs(px.x - center.x);
+            float inV = (abs(px.y - center.y) < halfLen) ? 1.0 : 0.0;
+            float cross = max(saturate((2.0 - dH) * 0.5) * inH,
+                              saturate((2.0 - dV) * 0.5) * inV);
+            float sdf  = sdfRing(px, center, r, 1.0);
+            cross = max(cross, 1.0 - aaEdge(sdf, 1.5));
+            col = blendOver(col, SpotColor.rgb, cross * SpotColor.a);
+        }
+    }
+
+    // 2. Click ripples -------------------------------------------------------
+    for (int i = 0; i < 8; i++) {
+        if (i >= RippleCount)
+            break;
+
+        float4 a = RippleA[i];
+        float4 b = RippleB[i];
+        float4 c = RippleC[i];
+        float4 rc = RippleColor[i];
+
+        float t = saturate(a.z / max(a.w, 0.001));
+        if (b.w > 0.5)
+            t = easeOutCubic(t);
+
+        float diam  = lerp(b.x, b.y, t);
+        float alpha = lerp(c.x, c.y, t) * rc.a;
+        float r     = diam * 0.5;
+        float lw    = max(b.z, 1.0);
+
+        float sdf = sdfRing(px, a.xy, r, lw * 0.5);
+        col = blendOver(col, rc.rgb, (1.0 - aaEdge(sdf, 1.5)) * alpha);
+
+        if (c.w > 0.5) {
+            // second, smaller ring at 60 % radius, half strength
+            float sdf2 = sdfRing(px, a.xy, r * 0.6, lw * 0.35);
+            col = blendOver(col, rc.rgb, (1.0 - aaEdge(sdf2, 1.5)) * alpha * 0.5);
+        }
+        if (c.z > 0.5) {
+            float fsdf = sdfCircle(px, a.xy, r);
+            col = blendOver(col, rc.rgb, (1.0 - aaEdge(fsdf, 2.0)) * alpha * 0.3);
+        }
+    }
+
+    // 3. Keystroke OSD -------------------------------------------------------
+    if (OsdEnabled > 0.5) {
+        float2 o = px - OsdRect.xy;
+        if (o.x >= 0.0 && o.y >= 0.0 && o.x < OsdRect.z && o.y < OsdRect.w) {
+            float4 s = OsdTex.Sample(LinearSampler, o / OsdRect.zw);
+            col = blendOver(col, s.rgb, s.a * OsdAlpha);
+        }
+    }
+
+    return col;
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VS_Main(v);
+        pixel_shader  = PS_Main(v);
+    }
+}
